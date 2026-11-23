@@ -17,7 +17,8 @@
     "smoke:strategy-optimize": "tsx scripts/strategy-optimize-smoke.ts",
     "smoke:strategy-optimize-run": "tsx scripts/strategy-optimize-run-smoke.ts",
     "smoke:llm-endpoint": "tsx scripts/llm-endpoint-smoke.ts",
-    "smoke": "pnpm smoke:csv && pnpm smoke:vault && pnpm smoke:chats && pnpm smoke:scrub && pnpm smoke:isolation && pnpm smoke:chart-drawings && pnpm smoke:data-sources && pnpm smoke:strategy-optimize && pnpm smoke:strategy-optimize-run && pnpm smoke:llm-endpoint"
+    "smoke:security": "tsx scripts/security-smoke.ts",
+    "smoke": "pnpm smoke:csv && pnpm smoke:vault && pnpm smoke:chats && pnpm smoke:scrub && pnpm smoke:isolation && pnpm smoke:chart-drawings && pnpm smoke:data-sources && pnpm smoke:strategy-optimize && pnpm smoke:strategy-optimize-run && pnpm smoke:llm-endpoint && pnpm smoke:security"
   },
   "dependencies": {
     "@tauri-apps/api": "^2",

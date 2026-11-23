@@ -23,6 +23,8 @@ export function redactString(input: string): string {
   s = s.replace(/\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{4,}\b/g, REDACTED);
   // Provider API keys: OpenAI/Anthropic sk-…, sk-ant-…, sk-proj-…, rk-…, pk-…
   s = s.replace(/\b(?:sk|rk|pk)-(?:ant-|proj-)?[A-Za-z0-9_-]{16,}\b/g, REDACTED);
+  // Groq (gsk_…), xAI (xai-…), NVIDIA (nvapi-…) keys — all listed as providers in the analyst.
+  s = s.replace(/\b(?:gsk_|xai-|nvapi-)[A-Za-z0-9_-]{16,}\b/g, REDACTED);
   // Google API keys.
   s = s.replace(/\bAIza[A-Za-z0-9_-]{20,}\b/g, REDACTED);
   // AWS access key ids.

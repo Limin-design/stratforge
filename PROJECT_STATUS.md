@@ -4,7 +4,7 @@
 > is built, the rules you must follow, how to run it, and what is left to do.
 > Keep it updated as the project evolves.
 
-_Last updated: 2026-06-23 · Owner: Pedro (solo)_
+_Last updated: 2026-11-23 · Owner: Pedro (solo)_
 
 ---
 
@@ -255,6 +255,41 @@ positives** — the robustness battery reduces, not removes, the risk.
   `chatsMerge.ts`); first run migrates existing localStorage history into IDB. Covered by
   `smoke:chats`. **Caveat:** the raw IDB I/O is typecheck + defensive-wrapper verified but not yet
   browser-runtime verified — do one manual click-through before fully relying on it.
+
+**Security hardening (2026-11-23, branch `security/hardening`)**
+- **Dependency:** `zod` 3 → 4.6.7 (GHSA-mrhx-c7xc-m3w5, memory exhaustion on oversized
+  collections). `pnpm audit --prod` now runs in CI and fails on high/critical.
+- **CSP:** the built app (web and Tauri) now ships a Content-Security-Policy
+  (`apps/web/csp.ts`, injected by `vite.config.ts` at build only; same string in
+  `tauri.conf.json`, which was `csp: null`). No inline/eval scripts, no plugins, no plain
+  http except localhost. `smoke:security` fails if the two copies drift. Browser-checked on
+  `vite preview`: loads, Binance REST + live WebSocket work, 0 violations.
+- **Vault v2:** new blobs are `"v2." + base64` with PBKDF2-SHA256 at 600k iterations
+  (was 250k, under OWASP's 600k). Legacy blobs still unlock and are re-sealed on the
+  next unlock. Saving needs a 10+ character, non-repetitive passphrase. The passphrase
+  field is cleared after save/unlock.
+- **Key bound to its endpoint:** the vault now seals `{apiKey, baseUrl}`. On unlock the
+  sealed URL wins over the plain copy in `stratforge.agentcfg.workspaces`, so rewriting
+  localStorage can no longer redirect the key to another server (browser-checked).
+- **Key transport:** `runAgent` refuses to send a key over `http://` to anything but this
+  machine, and URLs with `user:pass@` (`keyTransportProblem`); no request is made.
+- **Error text:** provider error bodies (shown AND stored in chat history) go through
+  `safeErrorText` (exact current key + `redactString`); the scrubber now also knows Groq
+  `gsk_`, xAI `xai-` and NVIDIA `nvapi-` keys.
+- **Kronos server:** refuses unknown `Host` headers (DNS rebinding → 421), cross-site
+  POSTs from origins not in the list (403) and non-JSON bodies (415, so no CSRF "simple"
+  request can start a forecast). Added the `nullcompute.cloud` origins. Covered by
+  `tools/kronos-server/test_stratforge_server.py` (stubs the model; runs in CI).
+- **Still open (not fixed here):**
+  - The public web build lives on the same origin as the rest of the site
+    (`nullcompute.cloud`), so every page there shares its localStorage, including the
+    vault blob. Move the app to its own subdomain (e.g. `app.nullcompute.cloud`).
+  - GitHub Pages can't send headers, so `frame-ancestors` (clickjacking) is not enforced
+    on the web build; it needs a host that sets headers (Cloudflare Pages/Netlify).
+  - The Tauri HTTP scope allows any `https://*` host (needed for user-chosen providers);
+    an XSS would bypass CORS through it. The CSP is the defence; keep it strict.
+  - The site deploy (`limin-design.github.io/stratforge/`) is still the old build without
+    these fixes until it is rebuilt and copied.
 
 **Verification debt**
 - The web/UI layer still has limited automated tests and Vite dev does not typecheck,

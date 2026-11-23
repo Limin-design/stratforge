@@ -37,8 +37,14 @@ jobs:
       - name: Engine smoke (robustness battery)
         run: pnpm --filter @stratforge/engine smoke
 
-      - name: Web smoke (csv, vault, isolation, chart, data-sources, optimize, llm-endpoint)
+      - name: Web smoke (csv, vault, isolation, chart, data-sources, optimize, llm-endpoint, security)
         run: pnpm --filter @stratforge/web smoke
+
+      - name: Kronos server request checks (model stubbed)
+        run: python3 tools/kronos-server/test_stratforge_server.py
+
+      - name: Dependency audit (fail on high/critical)
+        run: pnpm audit --prod --audit-level high
 
       - name: Build web
         run: pnpm --filter @stratforge/web build

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
-import { runAgent, type ChatMessage, type ProviderConfig } from "../agent/llmClient.js";
+import { keyTransportProblem, runAgent, safeErrorText, type ChatMessage, type ProviderConfig } from "../agent/llmClient.js";
 import { getAgentConfig, setAgentConfig, subscribeAgentConfig } from "../agent/config.js";
 import { SYSTEM_PROMPT } from "../agent/persona.js";
 import { executeTool, TOOL_DEFS } from "../agent/tools.js";
@@ -11,6 +11,8 @@ import {
   encryptJson,
   hasVault,
   loadVaultBlob,
+  needsUpgrade,
+  passphraseProblem,
   saveVaultBlob,
   subscribeVault,
 } from "../agent/vault.js";
@@ -169,41 +171,62 @@ export function AgentPanel() {
       }
     }), []);
 
+  const hostOf = (url: string) => {
+    try {
+      return new URL(url).host;
+    } catch {
+      return url;
+    }
+  };
+
   const unlock = async () => {
     const workspaceId = currentWorkspaceId();
     const blob = loadVaultBlob(workspaceId);
     if (!blob) return;
+    let cfg: Partial<ProviderConfig>;
     try {
-      const cfg = await decryptJson<Partial<ProviderConfig>>(blob, passphrase);
-      const workspaceId = currentWorkspaceId();
-      setConfig((prev) => {
-        const next: ProviderConfig = {
-          ...prev,
-          apiKey: typeof cfg.apiKey === "string" ? cfg.apiKey : prev.apiKey,
-          baseUrl: typeof cfg.baseUrl === "string" && cfg.baseUrl.trim() ? cfg.baseUrl : prev.baseUrl,
-          model: typeof cfg.model === "string" ? cfg.model : prev.model,
-        };
-        setAgentConfig(workspaceId, { baseUrl: next.baseUrl, model: next.model });
-        return next;
-      });
-      setLocked(false);
-      setVaultMsg("unlocked — key decrypted in memory");
-      setShowSettings(false);
+      cfg = await decryptJson<Partial<ProviderConfig>>(blob, passphrase);
     } catch {
       setVaultMsg("wrong passphrase");
+      return;
     }
+    const apiKey = typeof cfg.apiKey === "string" ? cfg.apiKey : config.apiKey;
+    // The endpoint is sealed together with the key. The plain copy of the base URL in
+    // localStorage can be rewritten by any page on this origin, so the sealed one wins:
+    // nobody can redirect the key to their own server by editing settings.
+    const sealedUrl = typeof cfg.baseUrl === "string" && cfg.baseUrl.trim() ? cfg.baseUrl : null;
+    const baseUrl = sealedUrl ?? config.baseUrl;
+    const model = typeof cfg.model === "string" && cfg.model ? cfg.model : config.model;
+    apiKeyRef.current = apiKey;
+    // Old blobs (weaker KDF, or key without its endpoint) are re-sealed in place with the same passphrase.
+    if (needsUpgrade(blob) || !sealedUrl) {
+      try {
+        saveVaultBlob(await encryptJson({ apiKey, baseUrl }, passphrase), workspaceId);
+      } catch {
+        /* keep the old blob; it still unlocks */
+      }
+    }
+    setConfig((prev) => ({ ...prev, apiKey, baseUrl, model }));
+    setAgentConfig(workspaceId, { baseUrl, model });
+    setPassphrase("");
+    setLocked(false);
+    setVaultMsg(`unlocked — key decrypted in memory, sent only to ${hostOf(baseUrl)}`);
+    setShowSettings(false);
   };
 
   const saveKey = async () => {
-    if (!passphrase) {
-      setVaultMsg("enter a passphrase to encrypt the key");
+    const problem = passphraseProblem(passphrase) ?? keyTransportProblem(config.baseUrl, config.apiKey);
+    if (problem) {
+      setVaultMsg(problem);
       return;
     }
     const workspaceId = currentWorkspaceId();
-    const blob = await encryptJson({ apiKey: config.apiKey }, passphrase);
+    // Seal the endpoint with the key so the key can only ever be sent where it was saved for.
+    const blob = await encryptJson({ apiKey: config.apiKey, baseUrl: config.baseUrl }, passphrase);
     saveVaultBlob(blob, workspaceId);
+    setPassphrase("");
     setLocked(false);
-    setVaultMsg("saved — encrypted on this device only (passphrase never stored)");
+    setVaultMsg(`saved — encrypted on this device only, tied to ${hostOf(config.baseUrl)} (passphrase never stored)`);
     if (config.model.trim()) setShowSettings(false);
   };
 
@@ -291,7 +314,7 @@ ${JSON.stringify(snap)}`
         }
       }
     } catch (e) {
-      append({ role: "error", text: `error: ${e instanceof Error ? e.message : e}` });
+      append({ role: "error", text: safeErrorText(`error: ${e instanceof Error ? e.message : e}`, config.apiKey) });
     } finally {
       if (sameRun()) {
         inflightRunRef.current = null;
@@ -415,7 +438,7 @@ ${JSON.stringify(snap)}`
               className="cli-input"
               style={{ flex: 1 }}
               type="password"
-              placeholder="vault passphrase (to save/unlock the key on this device)"
+              placeholder="vault passphrase, 10+ characters (to save/unlock the key on this device)"
               value={passphrase}
               onChange={(e) => setPassphrase(e.target.value)}
             />

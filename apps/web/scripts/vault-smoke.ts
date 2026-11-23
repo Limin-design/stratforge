@@ -11,7 +11,23 @@
  *
  * Run: node --experimental-strip-types scripts/vault-smoke.ts
  */
-import { encryptJson, decryptJson } from "../src/agent/vault.ts";
+import { encryptJson, decryptJson, needsUpgrade, passphraseProblem, MIN_PASSPHRASE_LENGTH } from "../src/agent/vault.ts";
+
+/** The pre-v2 format, rebuilt here so the test proves old saved keys keep working. */
+async function legacyEncrypt(value: unknown, passphrase: string): Promise<string> {
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const base = await crypto.subtle.importKey("raw", new TextEncoder().encode(passphrase), "PBKDF2", false, ["deriveKey"]);
+  const key = await crypto.subtle.deriveKey(
+    { name: "PBKDF2", salt, iterations: 250_000, hash: "SHA-256" },
+    base,
+    { name: "AES-GCM", length: 256 },
+    false,
+    ["encrypt"]
+  );
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, new TextEncoder().encode(JSON.stringify(value))));
+  return Buffer.concat([salt, iv, ct]).toString("base64");
+}
 const fake = (prefix: string, length: number): string => prefix + "x".repeat(length - prefix.length); // test-only placeholder, not a real key
 
 function assert(cond: boolean, msg: string): void {
@@ -59,7 +75,22 @@ async function main(): Promise<void> {
   const decoded = Buffer.from(blob, "base64").toString("latin1");
   assert(!decoded.includes(secret.apiKey), "decoded blob bytes must not contain the plaintext key");
 
-  console.log("vault-smoke: OK (round-trip, wrong-pass reject, tamper reject, non-deterministic, no-plaintext-leak)");
+  // 6. new blobs use the v2 format (600k PBKDF2 iterations) and are not flagged for upgrade
+  assert(blob.startsWith("v2.") && !needsUpgrade(blob), "new blobs must be v2");
+
+  // 7. a legacy v1 blob (no prefix, 250k iterations) still decrypts and is flagged for upgrade
+  const legacy = await legacyEncrypt(secret, pass);
+  assert(needsUpgrade(legacy), "legacy blobs must be flagged for upgrade");
+  assert(JSON.stringify(await decryptJson(legacy, pass)) === JSON.stringify(secret), "legacy blob must still decrypt");
+  await expectThrows(() => decryptJson(legacy, "wrong passphrase"), "legacy blob: wrong passphrase rejected");
+
+  // 8. weak passphrases are refused when saving
+  assert(passphraseProblem("short") !== null, "short passphrase refused");
+  assert(passphraseProblem("aaaaaaaaaaaa") !== null, "repetitive passphrase refused");
+  assert(passphraseProblem(pass) === null, "a long passphrase is accepted");
+  assert(MIN_PASSPHRASE_LENGTH >= 10, "minimum passphrase length must stay at 10+");
+
+  console.log("vault-smoke: OK (round-trip, wrong-pass reject, tamper reject, non-deterministic, no-plaintext-leak, v2 format, legacy upgrade, weak passphrase refused)");
 }
 
 main().catch((e) => {

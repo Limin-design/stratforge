@@ -12,6 +12,7 @@
  */
 import type { ToolDef } from "./tools.js";
 import { recordTokens } from "../usage.js";
+import { redactString } from "../telemetry/scrub.js";
 
 export interface ProviderConfig {
   baseUrl: string; // e.g. https://openrouter.ai/api/v1
@@ -107,6 +108,34 @@ export function resolveChatEndpoint(baseUrl: string): { url: string; isAzure: bo
   return { url: `${path}?${version}`, isAzure };
 }
 
+const LOCAL_HOST = /^(localhost|127(?:\.\d{1,3}){3}|\[::1\])$/i;
+
+/**
+ * Why the key must NOT be sent to this endpoint, or null when it's fine.
+ * A key over plain http:// to anything but this machine travels readable by anyone on the
+ * network (café Wi-Fi, a proxy), so it is refused; local servers (Ollama, LM Studio) are fine.
+ */
+export function keyTransportProblem(baseUrl: string, apiKey: string): string | null {
+  let u: URL;
+  try {
+    u = new URL(baseUrl.trim());
+  } catch {
+    return "the base URL is not a valid URL";
+  }
+  if (u.protocol !== "https:" && u.protocol !== "http:") return "the base URL must start with https://";
+  if (u.username || u.password) return "remove the user:password part from the base URL";
+  if (apiKey && u.protocol === "http:" && !LOCAL_HOST.test(u.hostname)) {
+    return `refusing to send your API key over plain http:// to ${u.host}; use https://`;
+  }
+  return null;
+}
+
+/** Error text safe to show and to keep in chat history: the key and other secrets removed. */
+export function safeErrorText(text: string, apiKey: string): string {
+  const withoutKey = apiKey && apiKey.length >= 6 ? text.split(apiKey).join("[REDACTED]") : text;
+  return redactString(withoutKey);
+}
+
 /**
  * Run the agentic loop: send the conversation, execute any tool calls the model
  * makes, feed the results back, and repeat until it produces a final answer (or
@@ -123,6 +152,11 @@ export async function runAgent(
   maxSteps = 6
 ): Promise<ChatMessage[]> {
   const convo = [...messages];
+  const transportProblem = keyTransportProblem(config.baseUrl, config.apiKey);
+  if (transportProblem) {
+    onEvent({ type: "error", text: transportProblem });
+    return convo;
+  }
   const { url, isAzure } = resolveChatEndpoint(config.baseUrl);
 
   const httpFetch = await pickFetch();
@@ -148,14 +182,19 @@ export async function runAgent(
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       const timedOut = /abort|timeout/i.test(msg);
-      onEvent({ type: "error", text: timedOut ? `request timed out after ${REQUEST_TIMEOUT_MS / 1000}s` : `network error: ${msg}` });
+      onEvent({
+        type: "error",
+        text: timedOut ? `request timed out after ${REQUEST_TIMEOUT_MS / 1000}s` : safeErrorText(`network error: ${msg}`, config.apiKey),
+      });
       return convo;
     } finally {
       clearTimeout(timer);
     }
     if (!res.ok) {
       const body = await res.text().catch(() => "");
-      onEvent({ type: "error", text: `${res.status} ${res.statusText} — ${body.slice(0, 300)}` });
+      // Providers sometimes echo part of the key back ("Incorrect API key provided: sk-…");
+      // this text is shown AND saved in chat history, so strip secrets first.
+      onEvent({ type: "error", text: safeErrorText(`${res.status} ${res.statusText} — ${body.slice(0, 300)}`, config.apiKey) });
       return convo;
     }
 

@@ -1,8 +1,21 @@
 import react from "@vitejs/plugin-react";
-import { defineConfig } from "vite";
+import { defineConfig, type Plugin } from "vite";
+import { cspString } from "./csp";
+
+/** Adds the Content-Security-Policy meta tag to the built index.html only (see csp.ts). */
+function cspMeta(): Plugin {
+  return {
+    name: "stratforge-csp",
+    apply: "build",
+    transformIndexHtml: () => [
+      { tag: "meta", attrs: { "http-equiv": "Content-Security-Policy", content: cspString() }, injectTo: "head-prepend" },
+      { tag: "meta", attrs: { name: "referrer", content: "no-referrer" }, injectTo: "head-prepend" },
+    ],
+  };
+}
 
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), cspMeta()],
   build: {
     rollupOptions: {
       output: {

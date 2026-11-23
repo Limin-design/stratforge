@@ -34,6 +34,8 @@ from kronos_paths import sample_paths  # noqa: E402
 
 ALLOWED_ORIGINS = {
     "https://limin-design.github.io",
+    "https://nullcompute.cloud",
+    "https://www.nullcompute.cloud",
     "http://127.0.0.1:8765",
     "http://localhost:8765",
     "http://localhost:5173",
@@ -41,6 +43,9 @@ ALLOWED_ORIGINS = {
     "tauri://localhost",
     "http://tauri.localhost",
 }
+# Names this server answers to. Anything else is a DNS-rebinding attempt: a web page whose
+# domain was re-pointed at 127.0.0.1 so the browser treats it as "same origin" with us.
+ALLOWED_HOSTS = {"127.0.0.1", "localhost"}
 TOKENIZERS = {"NeoQuasar/Kronos-mini": "NeoQuasar/Kronos-Tokenizer-2k"}
 MAX_PRED = 120
 MAX_SAMPLES = 50
@@ -84,6 +89,13 @@ def make_handler(fc: Forecaster, app_dir: str):
     app_root = os.path.realpath(app_dir)
 
     class Handler(BaseHTTPRequestHandler):
+        def _host_ok(self) -> bool:
+            host = (self.headers.get("Host") or "").rsplit(":", 1)[0].strip("[]").lower()
+            if host in ALLOWED_HOSTS:
+                return True
+            self._json(421, {"error": "unknown host"})
+            return False
+
         def _cors(self):
             origin = self.headers.get("Origin", "")
             if origin in ALLOWED_ORIGINS:
@@ -104,6 +116,8 @@ def make_handler(fc: Forecaster, app_dir: str):
             self.wfile.write(data)
 
         def do_OPTIONS(self):
+            if not self._host_ok():
+                return
             self.send_response(204)
             self._cors()
             self.end_headers()
@@ -125,6 +139,8 @@ def make_handler(fc: Forecaster, app_dir: str):
             self.wfile.write(data)
 
         def do_GET(self):
+            if not self._host_ok():
+                return
             path = self.path.split("?", 1)[0]
             if path.rstrip("/") == "/health":
                 return self._json(200, {"ok": True, "model": fc.model_id, "maxContext": fc.max_context})
@@ -138,8 +154,18 @@ def make_handler(fc: Forecaster, app_dir: str):
             self._json(404, {"error": "not found"})
 
         def do_POST(self):
+            if not self._host_ok():
+                return
             if self.path.rstrip("/") != "/forecast":
                 return self._json(404, {"error": "not found"})
+            # CORS only hides the answer; a "simple" cross-site POST would still run a forecast
+            # (minutes of CPU/GPU). So: browsers must come from an allowed origin, and the body
+            # must be JSON, which forces the CORS preflight on any other site.
+            origin = self.headers.get("Origin")
+            if origin is not None and origin not in ALLOWED_ORIGINS:
+                return self._json(403, {"error": "origin not allowed"})
+            if not (self.headers.get("Content-Type") or "").lower().startswith("application/json"):
+                return self._json(415, {"error": "send application/json"})
             try:
                 n = int(self.headers.get("Content-Length", "0"))
                 if n > 5_000_000:

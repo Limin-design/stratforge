@@ -8,7 +8,20 @@
  * pattern; the Tauri desktop build hardens it with the OS keychain (docs/03).
  */
 
-const PBKDF2_ITERATIONS = 250_000;
+/**
+ * Blob formats:
+ *   - v2 (current): "v2." + base64(salt|iv|ciphertext), PBKDF2-SHA256 at 600k iterations
+ *     (OWASP 2023 minimum for PBKDF2-HMAC-SHA256).
+ *   - v1 (legacy, no prefix): same layout at 250k iterations. Still decrypts; callers
+ *     should re-encrypt it on the next successful unlock (`needsUpgrade`).
+ * The vault lives in localStorage, which every page on the same origin can read, so the
+ * passphrase strength + KDF cost are what stand between a copied blob and the key.
+ */
+const PBKDF2_ITERATIONS = 600_000;
+const LEGACY_PBKDF2_ITERATIONS = 250_000;
+const V2_PREFIX = "v2.";
+/** Shorter passphrases are refused when saving: an offline guesser would win too fast. */
+export const MIN_PASSPHRASE_LENGTH = 10;
 const STORAGE_KEY = "stratforge.vault.v1";
 const STORAGE_BY_WORKSPACE_KEY = "stratforge.vault.workspaces.v1";
 const DEFAULT_SCOPE = "default";
@@ -33,12 +46,26 @@ function base64ToBytes(b64: string): Uint8Array {
   return out;
 }
 
-async function deriveKey(passphrase: string, salt: Uint8Array): Promise<CryptoKey> {
+/** Why a passphrase can't be used to save the key, or null when it's acceptable. */
+export function passphraseProblem(passphrase: string): string | null {
+  if (passphrase.length < MIN_PASSPHRASE_LENGTH) {
+    return `use a passphrase of at least ${MIN_PASSPHRASE_LENGTH} characters (a few unrelated words works well)`;
+  }
+  if (new Set(passphrase).size < 4) return "that passphrase is too repetitive";
+  return null;
+}
+
+/** True when the blob uses the legacy (weaker) format and should be re-encrypted. */
+export function needsUpgrade(blob: string): boolean {
+  return !blob.startsWith(V2_PREFIX);
+}
+
+async function deriveKey(passphrase: string, salt: Uint8Array, iterations = PBKDF2_ITERATIONS): Promise<CryptoKey> {
   const baseKey = await crypto.subtle.importKey("raw", enc.encode(passphrase), "PBKDF2", false, [
     "deriveKey",
   ]);
   return crypto.subtle.deriveKey(
-    { name: "PBKDF2", salt: salt as BufferSource, iterations: PBKDF2_ITERATIONS, hash: "SHA-256" },
+    { name: "PBKDF2", salt: salt as BufferSource, iterations, hash: "SHA-256" },
     baseKey,
     { name: "AES-GCM", length: 256 },
     false,
@@ -58,16 +85,17 @@ export async function encryptJson(value: unknown, passphrase: string): Promise<s
   packed.set(salt, 0);
   packed.set(iv, salt.length);
   packed.set(ciphertext, salt.length + iv.length);
-  return bytesToBase64(packed);
+  return V2_PREFIX + bytesToBase64(packed);
 }
 
 /** Decrypt a blob produced by `encryptJson`. Throws on a wrong passphrase or tampering. */
 export async function decryptJson<T = unknown>(blob: string, passphrase: string): Promise<T> {
-  const packed = base64ToBytes(blob);
+  const legacy = needsUpgrade(blob);
+  const packed = base64ToBytes(legacy ? blob : blob.slice(V2_PREFIX.length));
   const salt = packed.slice(0, 16);
   const iv = packed.slice(16, 28);
   const ciphertext = packed.slice(28);
-  const key = await deriveKey(passphrase, salt);
+  const key = await deriveKey(passphrase, salt, legacy ? LEGACY_PBKDF2_ITERATIONS : PBKDF2_ITERATIONS);
   const plaintext = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, key, ciphertext);
   return JSON.parse(dec.decode(plaintext)) as T;
 }
